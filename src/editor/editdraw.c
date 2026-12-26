@@ -498,13 +498,24 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
     int abn_style;
     int book_mark = 0;
     char line_stat[LINE_STATE_WIDTH + 1] = "\0";
+    long cur_line = edit->start_line + row;
+    gboolean continued = FALSE;  // not the first row of a wrapped line
 
     if (row > w->rect.lines - 1 - EDIT_TEXT_VERTICAL_OFFSET - 2 * (edit->fullscreen != 0 ? 0 : 1))
         return;
 
-    if (book_mark_query_color (edit, edit->start_line + row, EDITOR_BOOKMARK_COLOR))
+    if (edit->wrap_width != 0)
+    {
+        cur_line = edit->start_line;
+        cur_line += edit_buffer_count_lines (&edit->buffer, edit->start_display, b);
+        if (b > edit->buffer.size)
+            cur_line = edit->buffer.lines + 1;
+        continued = b != edit_buffer_get_bol (&edit->buffer, b);
+    }
+
+    if (book_mark_query_color (edit, cur_line, EDITOR_BOOKMARK_COLOR))
         book_mark = EDITOR_BOOKMARK_COLOR;
-    else if (book_mark_query_color (edit, edit->start_line + row, EDITOR_BOOKMARK_FOUND_COLOR))
+    else if (book_mark_query_color (edit, cur_line, EDITOR_BOOKMARK_FOUND_COLOR))
         book_mark = EDITOR_BOOKMARK_FOUND_COLOR;
 
     if (book_mark != 0)
@@ -526,10 +537,7 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
 
     if (edit_options.line_state)
     {
-        long cur_line;
-
-        cur_line = edit->start_line + row;
-        if (cur_line <= edit->buffer.lines)
+        if (cur_line <= edit->buffer.lines && !continued)
             g_snprintf (line_stat, sizeof (line_stat), "%7ld ", cur_line + 1);
         else
         {
@@ -537,7 +545,7 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
             line_stat[LINE_STATE_WIDTH] = '\0';
         }
 
-        if (book_mark_query_color (edit, cur_line, EDITOR_BOOKMARK_COLOR))
+        if (!continued && book_mark_query_color (edit, cur_line, EDITOR_BOOKMARK_COLOR))
             g_snprintf (line_stat, 2, "*");
     }
 
@@ -549,7 +557,7 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
 
         eval_marks (edit, &m1, &m2);
 
-        if (row <= edit->buffer.lines - edit->start_line)
+        if (cur_line <= edit->buffer.lines)
         {
             off_t tws = 0;
 
@@ -582,7 +590,8 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
                     {
                         long x, cl;
 
-                        x = (long) edit_move_forward3 (edit, b, 0, q);
+                        x = (long) edit_move_forward3 (edit, edit_buffer_get_bol (&edit->buffer, b),
+                                                       0, q);
                         cl = MIN (edit->column1, edit->column2);
                         if (x >= cl)
                         {
@@ -839,6 +848,10 @@ render_edit_text (WEdit *edit, long start_row, long start_column, long end_row, 
     if (x2 < wh->rect.x)
         return;
 
+    // a change of the line can move all rows below it
+    if (edit->wrap_width != 0)
+        force |= REDRAW_PAGE;
+
     if ((force & REDRAW_IN_BOUNDS) == 0)
     {
         // !REDRAW_IN_BOUNDS means to ignore bounds and redraw whole rows
@@ -876,7 +889,7 @@ render_edit_text (WEdit *edit, long start_row, long start_column, long end_row, 
                 if (key_pending (edit))
                     return;
                 edit_draw_this_line (edit, b, row, start_column, end_column);
-                b = edit_buffer_get_forward_offset (&edit->buffer, b, 1, 0);
+                b = edit_get_next_row (edit, b);
             }
         }
         else
@@ -1029,6 +1042,9 @@ edit_scroll_screen_over_cursor (WEdit *edit)
 
     if (edit->fullscreen == 0)
         rect_grow (w, -1, -1);
+
+    if (edit->wrap_width != 0)
+        edit_align_top_row (edit);
 
     r_extreme = EDIT_RIGHT_EXTREME;
     l_extreme = EDIT_LEFT_EXTREME;

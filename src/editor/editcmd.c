@@ -881,6 +881,20 @@ edit_show_margin_cmd (WDialog *h)
 
 /* --------------------------------------------------------------------------------------------- */
 /**
+ * Toggle soft wrap in all editor windows.
+ *
+ * @param h root widget for all windows
+ */
+
+void
+edit_wrap_mode_cmd (WDialog *h)
+{
+    edit_options.soft_wrap = !edit_options.soft_wrap;
+    widget_draw (WIDGET (h));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/**
  * Toggle line numbers showing in all editor windows.
  *
  * @param h root widget for all windows
