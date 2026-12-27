@@ -105,6 +105,7 @@ struct WEdit
     long prev_col;                    /* recent column position of the cursor - used when moving
                                          up or down past lines that are shorter than the current line */
     long start_line;                  // line number of the top of the page
+    long wrap_width;                  // width of a screen row in soft wrap mode, 0 - no wrapping
 
     // file info
     off_t mark1;          // position of highlight start

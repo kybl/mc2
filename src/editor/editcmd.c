@@ -539,10 +539,16 @@ edit_block_delete (WEdit *edit, off_t start_mark, off_t end_mark)
             if (edit->mark2 < 0)
                 edit_mark_cmd (edit, FALSE);
             edit_delete_column_of_text (edit, start_mark, end_mark);
+
+            const gboolean same_line = edit->buffer.curs_line == curs_line;
+
             // move cursor to the saved position
             edit_move_to_line (edit, curs_line);
             // calculate line width and cursor position before cut
             b = edit_buffer_get_current_bol (&edit->buffer);
+            if (edit->wrap_width != 0 && !same_line)  // prev_col is the column in the screen row
+                edit_cursor_move (edit,
+                                  edit_move_forward3 (edit, b, curs_pos, 0) - edit->buffer.curs1);
             e = edit_buffer_get_current_eol (&edit->buffer);
             line_width = edit_move_forward3 (edit, b, 0, e);
             if (edit_options.cursor_beyond_eol && curs_pos > line_width)
@@ -876,6 +882,20 @@ void
 edit_show_margin_cmd (WDialog *h)
 {
     edit_options.show_right_margin = !edit_options.show_right_margin;
+    widget_draw (WIDGET (h));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/**
+ * Toggle soft wrap in all editor windows.
+ *
+ * @param h root widget for all windows
+ */
+
+void
+edit_wrap_mode_cmd (WDialog *h)
+{
+    edit_options.soft_wrap = !edit_options.soft_wrap;
     widget_draw (WIDGET (h));
 }
 

@@ -468,6 +468,9 @@ edit_dialog_command_execute (WDialog *h, long command)
     case CK_ShowNumbers:
         edit_show_numbers_cmd (h);
         break;
+    case CK_WrapMode:
+        edit_wrap_mode_cmd (h);
+        break;
     case CK_Refresh:
         edit_refresh_cmd ();
         break;
@@ -740,7 +743,7 @@ edit_update_cursor (WEdit *edit, const mouse_event_t *event)
     else if (y < edit->curs_row)
         edit_move_up (edit, edit->curs_row - y, FALSE);
     else
-        edit_move_to_prev_col (edit, edit_buffer_get_current_bol (&edit->buffer));
+        edit_move_to_prev_col (edit, edit_get_row (edit, edit->buffer.curs1));
 
     if (event->msg == MSG_MOUSE_CLICK)
     {
@@ -987,7 +990,7 @@ edit_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
 
         y = (e->fullscreen != 0 ? 0 : 1) + EDIT_TEXT_VERTICAL_OFFSET + e->curs_row;
         x = (e->fullscreen != 0 ? 0 : 1) + EDIT_TEXT_HORIZONTAL_OFFSET
-            + edit_options.line_state_width + e->curs_col + e->start_col + e->over_col;
+            + edit_options.line_state_width + edit_get_row_col (e) + e->start_col + e->over_col;
 
         widget_gotoyx (w, y, x);
         return MSG_HANDLED;
@@ -1313,6 +1316,7 @@ edit_widget_is_editor (const Widget *w)
 void
 edit_update_screen (WEdit *e)
 {
+    edit_update_wrap (e);
     edit_scroll_screen_over_cursor (e);
     edit_update_curs_col (e);
     edit_status (e, widget_get_state (WIDGET (e), WST_FOCUSED));
