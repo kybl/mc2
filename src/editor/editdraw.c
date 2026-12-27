@@ -485,7 +485,7 @@ print_to_widget (WEdit *edit, long row, int start_col, int start_col_real, long 
 }
 
 /* --------------------------------------------------------------------------------------------- */
-/** b is a pointer to the beginning of the line */
+/** b is a pointer to the beginning of the line (screen row in soft wrap mode) */
 
 static void
 edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_col)
@@ -499,18 +499,17 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
     int book_mark = 0;
     char line_stat[LINE_STATE_WIDTH + 1] = "\0";
     long cur_line = edit->start_line + row;
-    gboolean continued = FALSE;  // not the first row of a wrapped line
+    off_t bol = b;  // beginning of the line, differs from b in continuation rows
 
     if (row > w->rect.lines - 1 - EDIT_TEXT_VERTICAL_OFFSET - 2 * (edit->fullscreen != 0 ? 0 : 1))
         return;
 
     if (edit->wrap_width != 0)
     {
-        cur_line = edit->start_line;
-        cur_line += edit_buffer_count_lines (&edit->buffer, edit->start_display, b);
-        if (b > edit->buffer.size)
-            cur_line = edit->buffer.lines + 1;
-        continued = b != edit_buffer_get_bol (&edit->buffer, b);
+        // b is beyond the end of file in the empty rows below it
+        cur_line = edit->start_line + MAX (0, b - edit->buffer.size)
+            + edit_buffer_count_lines (&edit->buffer, edit->start_display, b);
+        bol = edit_buffer_get_bol (&edit->buffer, b);
     }
 
     if (book_mark_query_color (edit, cur_line, EDITOR_BOOKMARK_COLOR))
@@ -537,7 +536,7 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
 
     if (edit_options.line_state)
     {
-        if (cur_line <= edit->buffer.lines && !continued)
+        if (cur_line <= edit->buffer.lines && b == bol)
             g_snprintf (line_stat, sizeof (line_stat), "%7ld ", cur_line + 1);
         else
         {
@@ -545,7 +544,7 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
             line_stat[LINE_STATE_WIDTH] = '\0';
         }
 
-        if (!continued && book_mark_query_color (edit, cur_line, EDITOR_BOOKMARK_COLOR))
+        if (b == bol && book_mark_query_color (edit, cur_line, EDITOR_BOOKMARK_COLOR))
             g_snprintf (line_stat, 2, "*");
     }
 
@@ -559,9 +558,11 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
 
         if (cur_line <= edit->buffer.lines)
         {
-            off_t tws = 0;
+            // in soft wrap mode, only a row which ends with whitespace can have a trailing one
+            off_t tws = edit->wrap_width != 0 ? edit_get_next_row (edit, b) : 0;
 
-            if (edit_options.visible_tws && tty_use_colors ())
+            if (edit_options.visible_tws && tty_use_colors ()
+                && isspace (edit_buffer_get_byte (&edit->buffer, tws - 1)))
                 for (tws = edit_buffer_get_eol (&edit->buffer, b); tws > b; tws--)
                 {
                     unsigned int c;
@@ -590,8 +591,7 @@ edit_draw_this_line (WEdit *edit, off_t b, long row, long start_col, long end_co
                     {
                         long x, cl;
 
-                        x = (long) edit_move_forward3 (edit, edit_buffer_get_bol (&edit->buffer, b),
-                                                       0, q);
+                        x = (long) edit_move_forward3 (edit, bol, 0, q);
                         cl = MIN (edit->column1, edit->column2);
                         if (x >= cl)
                         {
@@ -1044,7 +1044,7 @@ edit_scroll_screen_over_cursor (WEdit *edit)
         rect_grow (w, -1, -1);
 
     if (edit->wrap_width != 0)
-        edit_align_top_row (edit);
+        edit_set_top_row (edit, edit_get_row (edit, edit->start_display));
 
     r_extreme = EDIT_RIGHT_EXTREME;
     l_extreme = EDIT_LEFT_EXTREME;
@@ -1078,7 +1078,7 @@ edit_scroll_screen_over_cursor (WEdit *edit)
     p = edit_get_col (edit) + edit->over_col;
     edit_update_curs_row (edit);
     outby = p + edit->start_col - w->cols + 1 + (r_extreme + edit->found_len);
-    if (outby > 0)
+    if (outby > 0 && edit->wrap_width == 0)
         edit_scroll_right (edit, outby);
     outby = l_extreme - p - edit->start_col;
     if (outby > 0)

@@ -39,7 +39,6 @@ setup (void)
 
     str_init_strings (NULL);
     edit_options.filesize_threshold = (char *) "64M";
-    edit_options.fake_half_tabs = FALSE;
     edit_options.soft_wrap = TRUE;
 
     // text area is 10x4
@@ -86,8 +85,8 @@ static const struct test_rows_ds
     { "123456789\nx", { 0, 10, 12 } },               // 1. the end of line fits in the row
     { "1234567890\nx", { 0, 10, 11, 13 } },          // 2. it doesn't
     { "123456789012345678901", { 0, 10, 20, 22 } },  // 3. three rows
-    { "12345678\tx", { 0, 9, 11 } },                 // 4. tab is truncated
-    { "123456789\x01z", { 0, 9, 12 } },              // 5. ^A is moved to the next row
+    { "1\t2\tx", { 0, 4, 6 } },                      // 4. tab is truncated
+    { "1234567\x7f\x01z", { 0, 8, 11 } },            // 5. ^A is moved to the next row
     { "123456789\xe4\xb8\xadz", { 0, 9, 14 } },      // 6. so is a wide character
     { "\xc5\xbe\xc5\xbe\xc5\xbe"
       "12345678",
@@ -136,38 +135,72 @@ check_page (const off_t cursor, const off_t top, const long top_line, const long
 /* @Test */
 START_TEST (test_moves)
 {
-    // rows: 0, 10, 20 (line 0), 26 (line 1), 29, 39 (line 2), 44 (line 3)
-    load_text ("abcdefghijabcdefghijabcde\nxy\nabcdefghijabcd\nz");
-    edit_cursor_move (test_edit, 7);
+    // rows: 0, 10, 20 (line 0), 26 (line 1), 29, 39 (line 2), 44, 54 (line 3)
+    load_text ("abcdefghijabcdefghijabcde\nxy\nabcdefghijabcd\nabcdefghijabcdefgh");
+
+    // the cursor can be beyond the end of line, but not in the middle of the line
+    edit_options.cursor_beyond_eol = TRUE;
+    test_edit->over_col = 50;
+    edit_move_down (test_edit, 1, FALSE);
+    edit_options.cursor_beyond_eol = FALSE;
+    ck_assert_int_eq (test_edit->buffer.curs1, 19);
+    ck_assert_int_eq (test_edit->over_col, 0);
+
+    edit_cursor_move (test_edit, 7 - test_edit->buffer.curs1);
     test_edit->prev_col = edit_get_row_col (test_edit);
 
     edit_move_down (test_edit, 1, FALSE);
     check_page (17, 0, 0, 1);
     edit_move_down (test_edit, 1, FALSE);  // shorter row
     check_page (25, 0, 0, 2);
-    edit_move_down (test_edit, 2, FALSE);  // the column is restored
-    check_page (36, 10, 0, 3);
-    edit_move_down (test_edit, 100, FALSE);
-    check_page (45, 26, 1, 3);
+    edit_move_down (test_edit, 4, FALSE);  // the column is restored
+    check_page (51, 26, 1, 3);
+    edit_execute_key_command (test_edit, CK_Bottom, -1);  // from the first row of the last line
+    check_page (61, 29, 2, 3);
     edit_scroll_downward (test_edit, 1);  // the last row stays at the bottom
-    check_page (45, 26, 1, 3);
-    edit_move_up (test_edit, 4, FALSE);
+    check_page (61, 29, 2, 3);
+    edit_move_up (test_edit, 5, FALSE);
     check_page (25, 20, 0, 0);
-    edit_move_up (test_edit, 100, FALSE);
+    edit_execute_key_command (test_edit, CK_Top, -1);  // from the last row of the first line
     check_page (7, 0, 0, 0);
     edit_move_down (test_edit, 3, TRUE);  // the page is scrolled with the cursor
     check_page (28, 26, 1, 0);
-    edit_move_to_line (test_edit, 2);  // logical line
-    check_page (36, 26, 1, 1);
+    test_edit->wrap_width = 0;         // like in a new window
+    edit_move_display (test_edit, 0);  // line 2 is in the middle of the page
+    edit_move_to_line (test_edit, 2);
+    check_page (31, 20, 0, 2);
+    edit_move_to_line (test_edit, 3);  // logical line
+    check_page (46, 26, 1, 3);
 
     // join lines at the top of the page: the page begins at the beginning of row again
     edit_cursor_move (test_edit, 26 - test_edit->buffer.curs1);
     edit_backspace (test_edit, FALSE);
-    check_page (25, 20, 0, 0);
+    edit_move_down (test_edit, 1, FALSE);
+    check_page (30, 20, 0, 1);
 
     // the page begins at the beginning of line if soft wrap is off
     edit_options.soft_wrap = FALSE;
-    check_page (25, 0, 0, 0);
+    check_page (30, 0, 0, 1);
+}
+END_TEST
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* @Test */
+START_TEST (test_undo)
+{
+    load_text ("123456789\xc5\xbe\n\n\n\n\n");
+    edit_cursor_move (test_edit, 16);  // end of file: the last page
+    check_page (16, 13, 2, 3);
+    edit_cursor_move (test_edit, -5);  // the page begins with the end of line 0
+    check_page (11, 11, 0, 0);
+    edit_execute_key_command (test_edit, CK_BackSpace, -1);  // 2 bytes
+    check_page (9, 0, 0, 0);
+
+    edit_options.soft_wrap = FALSE;
+    check_page (9, 0, 0, 0);
+    edit_execute_key_command (test_edit, CK_Undo, -1);
+    check_page (11, 0, 0, 0);
 }
 END_TEST
 
@@ -185,6 +218,7 @@ main (void)
     // Add new tests here: ***************
     mctest_add_parameterized_test (tc_core, test_rows, test_rows_ds);
     tcase_add_test (tc_core, test_moves);
+    tcase_add_test (tc_core, test_undo);
     // ***********************************
 
     return mctest_run_all (tc_core);

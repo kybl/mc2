@@ -769,16 +769,14 @@ edit_row_seek (const WEdit *edit, const off_t row, const long cols, off_t *next)
 
         // character widths are the same as in edit_draw_this_line()
         c = edit_buffer_get_byte (&edit->buffer, p);
+        if (c > 127 && edit->utf8)
+            c = edit_buffer_get_utf (&edit->buffer, p, &len);
+        else if (!mc_global.utf8_display && !edit->utf8)
+            c = convert_to_display_c (c);
         if (c == '\t')
             w = TAB_SIZE - col % TAB_SIZE;
-        else if (c < 32 || c == 127)
+        else if (c < 32 || c == 127 || (c > 127 && mc_global.utf8_display && g_unichar_iswide (c)))
             w = 2;
-        else if (c > 127 && edit->utf8)
-        {
-            c = edit_buffer_get_utf (&edit->buffer, p, &len);
-            if (mc_global.utf8_display && g_unichar_iswide (c))
-                w = 2;
-        }
 
         // tab is truncated at the end of row, other characters are moved to the next row
         if (c != '\n' && c != '\t' && col != 0 && col + w > edit->wrap_width)
@@ -798,35 +796,6 @@ edit_row_seek (const WEdit *edit, const off_t row, const long cols, off_t *next)
 }
 
 /* --------------------------------------------------------------------------------------------- */
-/** returns the beginning of the next row; it is beyond the end of file after the last row */
-
-off_t
-edit_get_next_row (const WEdit *edit, off_t row)
-{
-    if (edit->wrap_width == 0)
-        return edit_buffer_get_eol (&edit->buffer, row) + 1;
-
-    edit_row_seek (edit, row, 0, &row);
-
-    return row;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-/** returns the beginning of the row which contains the specified offset */
-
-off_t
-edit_get_row (const WEdit *edit, const off_t offset)
-{
-    off_t row = edit_buffer_get_bol (&edit->buffer, offset);
-    off_t next;
-
-    while (edit->wrap_width != 0 && (next = edit_get_next_row (edit, row)) <= offset)
-        row = next;
-
-    return row;
-}
-
-/* --------------------------------------------------------------------------------------------- */
 /** returns the count of rows from one row to another one below */
 
 static long
@@ -841,59 +810,25 @@ edit_count_rows (const WEdit *edit, off_t from, const off_t to)
 }
 
 /* --------------------------------------------------------------------------------------------- */
-/** returns the row located the specified number of rows below, or the last one */
+/** returns the row located the specified number of rows below, or above if it is negative */
 
 static off_t
-edit_get_row_below (const WEdit *edit, off_t row, long rows)
+edit_get_row_offset (const WEdit *edit, off_t row, long rows)
 {
     off_t next;
+
+    while (rows < 0 && row > 0)
+    {
+        const off_t bol = edit_buffer_get_bol (&edit->buffer, row - 1);
+
+        rows += edit_count_rows (edit, bol, row);
+        row = bol;
+    }
 
     while (rows-- > 0 && (next = edit_get_next_row (edit, row)) <= edit->buffer.size)
         row = next;
 
     return row;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-/** returns the row located the specified number of rows above, or the first one */
-
-static off_t
-edit_get_row_above (const WEdit *edit, off_t row, long rows)
-{
-    while (rows > 0 && row > 0)
-    {
-        const off_t bol = edit_buffer_get_bol (&edit->buffer, row - 1);
-        const long n = edit_count_rows (edit, bol, row);
-
-        if (n > rows)
-            return edit_get_row_below (edit, bol, n - rows);
-
-        row = bol;
-        rows -= n;
-    }
-
-    return row;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-/** move the top of the page to the specified row */
-
-static void
-edit_set_top_row (WEdit *edit, const off_t row)
-{
-    edit->start_line += edit_buffer_count_lines (&edit->buffer, edit->start_display, row)
-        - edit_buffer_count_lines (&edit->buffer, row, edit->start_display);
-    edit->start_display = row;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-/** returns the topmost row if the end of file is at the bottom of the page */
-
-static off_t
-edit_get_last_top_row (const WEdit *edit)
-{
-    return edit_get_row_above (edit, edit_get_row (edit, edit->buffer.size),
-                               CONST_WIDGET (edit)->rect.lines - 1);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -993,7 +928,7 @@ edit_end_page (WEdit *edit)
 static void
 edit_move_to_top (WEdit *edit)
 {
-    if (edit->buffer.curs_line != 0)
+    if (edit_get_row (edit, edit->buffer.curs1) != 0)
     {
         edit_cursor_move (edit, -edit->buffer.curs1);
         edit_move_to_prev_col (edit, 0);
@@ -1009,10 +944,12 @@ edit_move_to_top (WEdit *edit)
 static void
 edit_move_to_bottom (WEdit *edit)
 {
-    if (edit->buffer.curs_line < edit->buffer.lines)
+    const off_t last = edit_get_row (edit, edit->buffer.size);
+
+    if (edit->buffer.curs1 < last)
     {
-        edit_move_updown (edit, edit->buffer.lines, FALSE, FALSE);
-        edit->start_display = edit_get_row (edit, edit->buffer.size);
+        edit_move_down (edit, edit->buffer.size, FALSE);
+        edit->start_display = last;
         edit->start_line = edit->buffer.lines;
         edit_scroll_upward (edit, WIDGET (edit)->rect.lines - 1);
         edit->force |= REDRAW_PAGE;
@@ -1030,7 +967,7 @@ edit_cursor_to_bol (WEdit *edit)
     b = edit_buffer_get_current_bol (&edit->buffer);
     edit_cursor_move (edit, b - edit->buffer.curs1);
     edit->search_start = edit->buffer.curs1;
-    edit->prev_col = edit_get_row_col (edit);
+    edit->prev_col = edit_get_col (edit);
     edit->over_col = 0;
 }
 
@@ -1045,7 +982,7 @@ edit_cursor_to_eol (WEdit *edit)
     b = edit_buffer_get_current_eol (&edit->buffer);
     edit_cursor_move (edit, b - edit->buffer.curs1);
     edit->search_start = edit->buffer.curs1;
-    edit->prev_col = edit_get_row_col (edit);
+    edit->prev_col = edit_get_col (edit);
     edit->over_col = 0;
 }
 
@@ -1305,10 +1242,9 @@ static void
 edit_move_updown_rows (WEdit *edit, long rows, gboolean do_scroll, gboolean direction)
 {
     const off_t from = edit_get_row (edit, edit->buffer.curs1);
-    const off_t to =
-        direction ? edit_get_row_above (edit, from, rows) : edit_get_row_below (edit, from, rows);
+    const off_t to = edit_get_row_offset (edit, from, direction ? -rows : rows);
 
-    if (to == from)
+    if (to == from || rows < 0)
         return;
 
     if (do_scroll)
@@ -1318,6 +1254,7 @@ edit_move_updown_rows (WEdit *edit, long rows, gboolean do_scroll, gboolean dire
         else
             edit_scroll_downward (edit, edit_count_rows (edit, from, to));
     }
+    edit_cursor_move (edit, to - edit->buffer.curs1);
     edit_move_to_prev_col (edit, to);
 
     edit->search_start = edit->buffer.curs1;
@@ -1451,7 +1388,7 @@ edit_do_undo (WEdit *edit)
             edit_buffer_count_lines (&edit->buffer, edit->start_display, ac - KEY_PRESS);
         edit->force |= REDRAW_PAGE;
     }
-    edit->start_display = ac - KEY_PRESS;  // see push and pop above
+    edit->start_display = edit_get_row (edit, ac - KEY_PRESS);  // see push and pop above
     edit_update_curs_row (edit);
 
 done_undo:
@@ -3077,6 +3014,35 @@ edit_get_col (const WEdit *edit)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/** returns the beginning of the next row; it is beyond the end of file after the last row */
+
+off_t
+edit_get_next_row (const WEdit *edit, off_t row)
+{
+    if (edit->wrap_width == 0)
+        return edit_buffer_get_eol (&edit->buffer, row) + 1;
+
+    edit_row_seek (edit, row, 0, &row);
+
+    return row;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/** returns the beginning of the row which contains the specified offset */
+
+off_t
+edit_get_row (const WEdit *edit, const off_t offset)
+{
+    off_t row = edit_buffer_get_bol (&edit->buffer, offset);
+    off_t next;
+
+    while (edit->wrap_width != 0 && (next = edit_get_next_row (edit, row)) <= offset)
+        row = next;
+
+    return row;
+}
+
+/* --------------------------------------------------------------------------------------------- */
 /** returns the current column position of the cursor in the screen row */
 
 long
@@ -3095,8 +3061,7 @@ edit_update_curs_row (WEdit *edit)
 {
     edit->curs_row = edit->buffer.curs_line - edit->start_line;
 
-    // if the cursor is far from the page, don't count all rows between them
-    if (edit->wrap_width != 0 && labs (edit->curs_row) <= WIDGET (edit)->rect.lines)
+    if (edit->wrap_width != 0)
     {
         const off_t row = edit_get_row (edit, edit->buffer.curs1);
 
@@ -3134,7 +3099,7 @@ edit_scroll_upward (WEdit *edit, long i)
 
     if (edit->wrap_width != 0)
     {
-        edit_set_top_row (edit, edit_get_row_above (edit, edit->start_display, i));
+        edit_set_top_row (edit, edit_get_row_offset (edit, edit->start_display, -i));
         i = 0;
     }
 
@@ -3161,9 +3126,11 @@ edit_scroll_downward (WEdit *edit, long i)
     lines_below = edit->buffer.lines - edit->start_line - (WIDGET (edit)->rect.lines - 1);
     if (edit->wrap_width != 0)
     {
-        const off_t row = edit_get_row_below (edit, edit->start_display, i);
+        const long lines = WIDGET (edit)->rect.lines;
+        const off_t bottom = edit_get_row_offset (edit, edit->start_display, i + lines - 1);
+        const off_t top = edit_get_row_offset (edit, bottom, 1 - lines);
 
-        edit_set_top_row (edit, MAX (edit->start_display, MIN (row, edit_get_last_top_row (edit))));
+        edit_set_top_row (edit, MAX (top, edit->start_display));
     }
     else if (lines_below > 0)
     {
@@ -3183,9 +3150,6 @@ edit_scroll_downward (WEdit *edit, long i)
 void
 edit_scroll_right (WEdit *edit, long i)
 {
-    if (edit->wrap_width != 0)
-        return;
-
     edit->force |= REDRAW_PAGE;
     edit->force &= (0xfff - REDRAW_CHAR_ONLY);
     edit->start_col -= i;
@@ -3228,7 +3192,7 @@ edit_move_to_prev_col (WEdit *edit, off_t p)
 
         e = edit_buffer_get_current_eol (&edit->buffer);
         line_len = (long) edit_move_forward3 (edit, p, 0, e);
-        if (line_len < prev + edit->over_col)
+        if (edit->buffer.curs1 == e && line_len < prev + edit->over_col)
         {
             edit->over_col = prev + over - line_len;
             edit->prev_col = line_len;
@@ -3240,12 +3204,16 @@ edit_move_to_prev_col (WEdit *edit, off_t p)
             edit->prev_col = edit->curs_col;
             edit->over_col = 0;
         }
+        // curs_col is the column in the line, not in the screen row
+        if (edit->wrap_width != 0)
+            edit_update_curs_col (edit);
     }
     else
     {
         edit->over_col = 0;
+        // not in a continuation row: it could move the cursor to the row above
         if (edit_options.fake_half_tabs && is_in_indent (&edit->buffer)
-            && p == edit_buffer_get_current_bol (&edit->buffer))
+            && edit_buffer_get_byte (&edit->buffer, p - 1) == '\n')
         {
             long fake_half_tabs;
 
@@ -3305,8 +3273,17 @@ edit_move_to_line (WEdit *e, long line)
 void
 edit_move_display (WEdit *e, long line)
 {
+    edit_update_wrap (e);  // the width of rows is not known before the first draw
+
     if (e->wrap_width != 0)
-        edit_set_top_row (e, MIN (edit_find_line (e, line), edit_get_last_top_row (e)));
+    {
+        // most callers want to have line + half in the middle of the page
+        const long lines = WIDGET (e)->rect.lines;
+        const off_t row = edit_find_line (e, line + lines / 2);
+        const off_t bottom = edit_get_row_offset (e, row, lines - 1 - lines / 2);
+
+        edit_set_top_row (e, edit_get_row_offset (e, bottom, 1 - lines));
+    }
     else if (line < e->start_line)
         edit_scroll_upward (e, e->start_line - line);
     else
@@ -3314,15 +3291,15 @@ edit_move_display (WEdit *e, long line)
 }
 
 /* --------------------------------------------------------------------------------------------- */
-/** make sure that the page begins at the beginning of a row and the cursor is not far from it */
+/** move the top of the page to the specified row */
 
 void
-edit_align_top_row (WEdit *edit)
+edit_set_top_row (WEdit *edit, const off_t row)
 {
-    const gboolean far =
-        labs (edit->buffer.curs_line - edit->start_line) > WIDGET (edit)->rect.lines;
-
-    edit_set_top_row (edit, edit_get_row (edit, far ? edit->buffer.curs1 : edit->start_display));
+    edit->start_line = edit->buffer.curs_line
+        - edit_buffer_count_lines (&edit->buffer, row, edit->buffer.curs1)
+        + edit_buffer_count_lines (&edit->buffer, edit->buffer.curs1, row);
+    edit->start_display = row;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -3331,12 +3308,11 @@ edit_align_top_row (WEdit *edit)
 void
 edit_update_wrap (WEdit *edit)
 {
-    const Widget *w = CONST_WIDGET (edit);
     long width = 0;
 
     if (edit_options.soft_wrap)
-        width = MAX (w->rect.cols - EDIT_TEXT_HORIZONTAL_OFFSET - edit_options.line_state_width
-                         - (edit->fullscreen != 0 ? 0 : 2),
+        width = MAX (WIDGET (edit)->rect.cols - EDIT_TEXT_HORIZONTAL_OFFSET
+                         - edit_options.line_state_width - (edit->fullscreen != 0 ? 0 : 2),
                      1);
 
     if (width != edit->wrap_width)
@@ -3344,8 +3320,7 @@ edit_update_wrap (WEdit *edit)
         edit->wrap_width = width;
         edit->start_col = 0;
         edit->prev_col = edit_get_row_col (edit);
-        edit_align_top_row (edit);
-        edit->force |= REDRAW_PAGE;
+        edit_set_top_row (edit, edit_get_row (edit, edit->start_display));
     }
 
     if (width != 0)
@@ -4123,7 +4098,10 @@ edit_execute_cmd (WEdit *edit, long command, int char_for_insertion)
             if (p->next != NULL)
             {
                 p = p->next;
-                if (p->line >= edit->start_line + w->lines || p->line < edit->start_line)
+                // is a part of the line outside of the page?
+                if (p->line < edit->start_line
+                    || edit_find_line (edit, p->line + 1)
+                        > edit_get_row_offset (edit, edit->start_display, w->lines))
                     edit_move_display (edit, p->line - w->lines / 2);
                 edit_move_to_line (edit, p->line);
             }

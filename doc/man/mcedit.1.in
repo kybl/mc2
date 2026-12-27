@@ -567,7 +567,7 @@ Show state line of editor. Currently it shows current line number (in the future
 it might show things like folding, breakpoints, etc.). M\-n toggles this option.
 .TP
 .I editor_soft_wrap
-Wrap long lines on the screen. The file is not changed. M\-w toggles this option.
+Wrap long lines on the screen. The file is not changed. M\-z toggles this option.
 .TP
 .I editor_visible_spaces
 Toggle "show visible trailing spaces".  If editor_visible_spaces=1, they are shown

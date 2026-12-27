@@ -135,7 +135,7 @@ long edit_get_col (const WEdit *edit);
 long edit_get_row_col (const WEdit *edit);
 off_t edit_get_row (const WEdit *edit, const off_t offset);
 off_t edit_get_next_row (const WEdit *edit, off_t row);
-void edit_align_top_row (WEdit *edit);
+void edit_set_top_row (WEdit *edit, const off_t row);
 void edit_update_wrap (WEdit *edit);
 void edit_update_curs_row (WEdit *edit);
 void edit_update_curs_col (WEdit *edit);
